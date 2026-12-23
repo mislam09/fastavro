@@ -596,6 +596,155 @@ def test_self_one_to_one_relationship_null_required():
         roundtrip(schema, records)
 
 
+def test_recursive_linked_list():
+    """The linked list from the Avro specification"""
+    schema = {
+        "type": "record",
+        "name": "LongList",
+        "fields": [
+            {"name": "value", "type": "long"},
+            {"name": "next", "type": ["null", "LongList"]},
+        ],
+    }
+
+    records = [
+        {"value": 1, "next": {"value": 2, "next": {"value": 3, "next": None}}},
+        {"value": 4, "next": None},
+    ]
+
+    new_file = StringIO()
+    json_writer(new_file, schema, records)
+    assert [json.loads(line) for line in new_file.getvalue().splitlines()] == [
+        {
+            "value": 1,
+            "next": {
+                "LongList": {
+                    "value": 2,
+                    "next": {"LongList": {"value": 3, "next": None}},
+                }
+            },
+        },
+        {"value": 4, "next": None},
+    ]
+
+    new_file.seek(0)
+    assert list(json_reader(new_file, schema)) == records
+
+
+@pytest.mark.parametrize(
+    "schema, record",
+    [
+        (
+            {
+                "type": "record",
+                "name": "ArrayTree",
+                "fields": [
+                    {"name": "value", "type": "int"},
+                    {"name": "nodes", "type": {"type": "array", "items": "ArrayTree"}},
+                ],
+            },
+            {
+                "value": 1,
+                "nodes": [
+                    {"value": 2, "nodes": [{"value": 3, "nodes": []}]},
+                    {"value": 4, "nodes": []},
+                ],
+            },
+        ),
+        (
+            {
+                "type": "record",
+                "name": "MapTree",
+                "fields": [
+                    {"name": "nodes", "type": {"type": "map", "values": "MapTree"}},
+                    {"name": "value", "type": "int"},
+                ],
+            },
+            {
+                "nodes": {
+                    "a": {"nodes": {"b": {"nodes": {}, "value": 3}}, "value": 2},
+                    "c": {"nodes": {}, "value": 4},
+                },
+                "value": 1,
+            },
+        ),
+        (
+            {
+                "type": "record",
+                "name": "UnionTree",
+                "namespace": "test",
+                "fields": [
+                    {"name": "left", "type": ["UnionTree", "null"]},
+                    {"name": "value", "type": "int"},
+                    {"name": "right", "type": ["null", "test.UnionTree"]},
+                ],
+            },
+            {
+                "left": {
+                    "left": {"left": None, "value": 4, "right": None},
+                    "value": 2,
+                    "right": {"left": None, "value": 5, "right": None},
+                },
+                "value": 1,
+                "right": {"left": None, "value": 3, "right": None},
+            },
+        ),
+        (
+            {
+                "type": "record",
+                "name": "Folder",
+                "fields": [
+                    {
+                        "name": "file",
+                        "type": {
+                            "type": "record",
+                            "name": "File",
+                            "fields": [{"name": "parent", "type": ["null", "Folder"]}],
+                        },
+                    },
+                    {"name": "latest", "type": ["null", "File"]},
+                ],
+            },
+            {
+                "file": {
+                    "parent": {
+                        "file": {"parent": None},
+                        "latest": {
+                            "parent": {"file": {"parent": None}, "latest": None}
+                        },
+                    }
+                },
+                "latest": None,
+            },
+        ),
+    ],
+    ids=["array", "map", "union", "mutual"],
+)
+def test_recursive_records(schema, record):
+    records = [record, record]
+    assert records == roundtrip(schema, records)
+
+
+def test_recursive_record_missing_fields():
+    schema = {
+        "type": "record",
+        "name": "Node",
+        "fields": [
+            {"name": "next", "type": ["null", "Node"]},
+            {"name": "tags", "type": {"type": "array", "items": "int"}, "default": [1]},
+        ],
+    }
+
+    text = '{"next": {"Node": {"next": {"Node": {"next": null}}}}}'
+    assert list(json_reader(StringIO(text), schema)) == [
+        {"next": {"next": {"next": None, "tags": [1]}, "tags": [1]}, "tags": [1]}
+    ]
+
+    text = '{"next": {"Node": {"next": {"Node": {}}}}}'
+    with pytest.raises(ValueError, match="no value and no default"):
+        list(json_reader(StringIO(text), schema))
+
+
 def test_enum_named_type():
     """https://github.com/fastavro/fastavro/issues/450"""
     schema = {
@@ -655,6 +804,42 @@ def test_record_named_type():
     records = [{"test1": {"field1": "foo"}, "test2": {"field1": "bar"}}]
     parsed_schema = parse_schema(schema)
     assert records == roundtrip(parsed_schema, records)
+
+
+def test_record_named_type_with_field_type_of_similar_name():
+    schema = {
+        "type": "record",
+        "name": "Order",
+        "fields": [
+            {
+                "name": "billing",
+                "type": {
+                    "type": "record",
+                    "name": "Address",
+                    "fields": [
+                        {
+                            "name": "previous",
+                            "type": {
+                                "type": "enum",
+                                "name": "AddressType",
+                                "symbols": ["HOME", "WORK"],
+                            },
+                        },
+                        {"name": "current", "type": "AddressType"},
+                    ],
+                },
+            },
+            {"name": "shipping", "type": "Address"},
+        ],
+    }
+
+    records = [
+        {
+            "billing": {"previous": "HOME", "current": "WORK"},
+            "shipping": {"previous": "WORK", "current": "HOME"},
+        }
+    ]
+    assert records == roundtrip(schema, records)
 
 
 def test_default_union_values():
