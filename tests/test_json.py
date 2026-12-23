@@ -984,6 +984,43 @@ def test_all_default_values():
     assert read_record["record"] == default_record
 
 
+@pytest.mark.parametrize(
+    "named_type, default, expected",
+    [
+        ({"type": "enum", "name": "Named", "symbols": ["A", "B"]}, "B", "B"),
+        ({"type": "fixed", "name": "Named", "size": 2}, "\u00ff1", b"\xff1"),
+        (
+            {
+                "type": "record",
+                "name": "Named",
+                "fields": [{"name": "x", "type": "int"}],
+            },
+            {"x": 1},
+            {"x": 1},
+        ),
+    ],
+    ids=["enum", "fixed", "record"],
+)
+def test_default_named_type_values(named_type, default, expected):
+    schema = {
+        "type": "record",
+        "name": "test_default_named_type_values",
+        "fields": [
+            {"name": "inline", "type": named_type, "default": default},
+            {"name": "reference", "type": "Named", "default": default},
+            {"name": "no_default", "type": "Named"},
+        ],
+    }
+
+    text = json.dumps({"no_default": default})
+    assert list(json_reader(StringIO(text), schema)) == [
+        {"inline": expected, "reference": expected, "no_default": expected}
+    ]
+
+    with pytest.raises(ValueError, match="no value and no default"):
+        list(json_reader(StringIO("{}"), schema))
+
+
 def test_default_value_missing():
     """https://github.com/fastavro/fastavro/issues/485"""
     schema = {
